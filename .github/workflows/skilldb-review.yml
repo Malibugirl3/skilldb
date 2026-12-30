@@ -1,0 +1,80 @@
+name: Review SkillDB snapshots
+on:
+  push:
+    paths:
+      - '.skilldb/inbox/*.json'
+  workflow_dispatch:
+    inputs:
+      submission_id:
+        description: Submission ID
+        required: true
+        type: string
+      revision:
+        description: Exact SHA-256 revision
+        required: true
+        type: string
+      decision:
+        description: Owner decision
+        required: true
+        type: choice
+        options: [approve, reject]
+
+permissions: {}
+concurrency:
+  group: skilldb-review
+  cancel-in-progress: false
+
+env:
+  REVIEW_ID: ${{ inputs.submission_id }}
+  REVIEW_REVISION: ${{ inputs.revision }}
+  REVIEW_DECISION: ${{ inputs.decision }}
+
+jobs:
+  check:
+    if: github.actor == github.repository_owner && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      verdicts: ${{ steps.inspect.outputs.verdicts }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - id: inspect
+        run: python .skilldb/skilldb_review.py check
+
+  publish:
+    needs: check
+    if: needs.check.outputs.verdicts != '[]'
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - env:
+          VERDICTS: ${{ needs.check.outputs.verdicts }}
+        run: |
+          git config user.name "SkillDB Review"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          for attempt in 1 2 3; do
+            git fetch --no-tags origin "$GITHUB_REF"
+            git checkout --detach FETCH_HEAD
+            python .skilldb/skilldb_review.py publish
+            if [ -f .skilldb/index.json ]; then
+              git add -- .skilldb/index.json
+            fi
+            if [ -d .skilldb/reports ]; then
+              git add -- .skilldb/reports
+            fi
+            if git diff --cached --quiet; then
+              exit 0
+            fi
+            git commit -m "Publish SkillDB review results"
+            if git push origin "HEAD:$GITHUB_REF"; then
+              exit 0
+            fi
+          done
+          exit 1
